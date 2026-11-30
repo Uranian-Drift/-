@@ -8593,7 +8593,7 @@ body.v42 {
 .income-status span { color: #815b26; }
 .income-view-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
   padding: 4px;
   background: var(--surface);
@@ -8752,10 +8752,12 @@ body.v42 {
 }
 .income-dashboard .income-month-table { min-width: 490px; }
 .income-dashboard .income-channel-table:not(.income-extra-columns) { min-width: 0; }
+.income-dashboard .income-ownership-table { min-width: 0; }
+.income-dashboard .income-ownership-table th:first-child { white-space: normal; }
 .income-dashboard .income-change-table { min-width: 650px; }
 .income-dashboard .income-change-table th:first-child { white-space: normal; }
 .income-dashboard .income-table .income-group > * { background: var(--surface-soft); font-weight: 700; }
-.income-dashboard .income-change-table .income-platform th { padding-left: 23px; font-weight: 500; }
+.income-dashboard .income-table .income-group-detail th { padding-left: 23px; font-weight: 500; }
 .income-dashboard .income-change-table .income-up { color: var(--positive); }
 .income-dashboard .income-change-table .income-down { color: var(--negative); }
 .income-dashboard #income-platform-coverage { color: #815b26; }
@@ -8794,20 +8796,23 @@ body.v42 {
   .income-metric strong { font-size: clamp(15px, 5vw, 23px); }
   .income-metric span,
   .income-metric small { font-size: 11px; }
+  .income-view-tabs button { padding-inline: 3px; font-size: 12px; }
   .income-dashboard .income-scroll-hint { display: block; margin-bottom: 6px; font-size: 11px; }
   .income-dashboard .income-table th,
   .income-dashboard .income-table td { padding-inline: 9px; }
   .income-dashboard .income-channel-table:not(.income-extra-columns),
+  .income-dashboard .income-ownership-table,
   .income-dashboard .income-change-table { table-layout: fixed; }
   .income-dashboard .income-table:not(.income-month-table) th,
   .income-dashboard .income-table:not(.income-month-table) td { padding: 8px 4px; font-size: 11px; }
   .income-dashboard .income-channel-table th:first-child { width: 25%; white-space: normal; }
+  .income-dashboard .income-ownership-table th:first-child { width: 31%; }
   .income-dashboard .income-change-table { min-width: 430px; }
   .income-dashboard .income-change-table th:nth-child(1) { width: 80px; }
   .income-dashboard .income-change-table th:nth-child(2),
   .income-dashboard .income-change-table th:nth-child(3) { width: 64px; }
   .income-dashboard .income-change-table th:nth-child(4) { width: 53px; }
   .income-dashboard .income-change-table th:nth-child(5) { width: 76px; }
-  .income-dashboard .income-change-table .income-platform th { padding-left: 10px; }
+  .income-dashboard .income-table .income-group-detail th { padding-left: 10px; }
   .income-dashboard .income-share-track { display: none; }
 }

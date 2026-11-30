@@ -83,6 +83,30 @@ function incomeByName(index, months) {
   return result;
 }
 
+export function summarizeOwnership(rows, months, totalIncome) {
+  const period = new Set(months);
+  const byOwnership = new Map();
+  for (const [month, label, channel, amount] of rows) {
+    if (!period.has(month)) continue;
+    const ownership = label === "代理商渠道" || label === "代运营" ? "代理商渠道" : "自主店铺";
+    if (!byOwnership.has(ownership)) byOwnership.set(ownership, new Map());
+    const channels = byOwnership.get(ownership);
+    channels.set(channel, (channels.get(channel) ?? 0) + amount);
+  }
+  if (!byOwnership.size) return [];
+
+  const group = (name, rows) => {
+    const current = sumAmounts(rows.map((row) => row.current));
+    const details = rows.map((row) => ({
+      ...row, share: divide(row.current, totalIncome), within: divide(row.current, current),
+    }));
+    return { name, current, share: divide(current, totalIncome), details };
+  };
+  return ["自主店铺", "代理商渠道"].map((name) => group(name, [...(byOwnership.get(name) ?? [])]
+    .map(([channel, current]) => ({ name: channel, current }))
+    .sort((a, b) => b.current - a.current || a.name.localeCompare(b.name, "zh-CN"))));
+}
+
 function summarizeChanges(income, departments, months) {
   const priorMonths = months.map((month) => `${Number(month.slice(0, 4)) - 1}${month.slice(4)}`);
   const comparable = priorMonths.length && priorMonths.every((month) => income.has(month));
@@ -294,6 +318,19 @@ function monthlyTable(monthly) {
   </table>`;
 }
 
+function groupedRows(rows, openGroups, prefix, line, detailsFor) {
+  return rows.map((row, index) => {
+    const id = `income-${prefix}-group-${index}`;
+    const details = detailsFor(row);
+    const name = escapeHtml(row.name);
+    if (!details.length) return `<tbody>${line(row, name, "income-group")}</tbody>`;
+    const open = openGroups.has(id);
+    const toggle = `<button type="button" class="income-group-toggle" data-income-group="${id}" aria-expanded="${open}" aria-controls="${id}">${name}</button>`;
+    return `<tbody>${line(row, toggle, "income-group")}</tbody>
+      <tbody id="${id}"${open ? "" : " hidden"}>${details.map((detail) => line(detail, escapeHtml(detail.name), "income-group-detail")).join("")}</tbody>`;
+  }).join("");
+}
+
 function changeTable(rows, dimension, openGroups = null) {
   const cell = (value, formatted) => {
     const tone = value > 0 ? " income-up" : value < 0 ? " income-down" : "";
@@ -302,16 +339,19 @@ function changeTable(rows, dimension, openGroups = null) {
   const line = (row, name = escapeHtml(row.name), className = "") => `<tr class="${className}"><th scope="row">${name}${row.note ? `<small>${escapeHtml(row.note)}</small>` : ""}</th>
     <td>${amountLabel(row.current)}</td>${cell(row.delta, signedMoney.format(row.delta / 10000))}${cell(row.yoy, signedPercent.format(row.yoy))}
     <td>${shareCell(row.share)}</td><td>${amountLabel(row.prior)}</td></tr>`;
-  const body = openGroups ? rows.map((row, index) => {
-    const id = `income-platform-group-${index}`;
-    const open = openGroups.has(index);
-    const toggle = `<button type="button" class="income-group-toggle" data-income-group="${index}" aria-expanded="${open}" aria-controls="${id}">${escapeHtml(row.name)}</button>`;
-    return `<tbody>${line(row, toggle, "income-group")}</tbody>
-      <tbody id="${id}"${open ? "" : " hidden"}>${row.platforms.map((platform) => line(platform, escapeHtml(platform.name), "income-platform")).join("")}</tbody>`;
-  }).join("") : `<tbody>${rows.map((row) => line(row)).join("")}</tbody>`;
+  const body = openGroups ? groupedRows(rows, openGroups, "platform", line, (row) => row.platforms) : `<tbody>${rows.map((row) => line(row)).join("")}</tbody>`;
   return `<table class="income-table income-change-table">
     <thead><tr><th scope="col">${dimension}</th><th scope="col">本期收入</th><th scope="col">增减额</th><th scope="col">同比</th><th scope="col">收入占比</th><th scope="col">同期收入</th></tr></thead>
     ${body}
+  </table>`;
+}
+
+function ownershipTable(rows, openGroups) {
+  const line = (row, name, className) => `<tr class="${className}"><th scope="row">${name}</th>
+    <td>${amountLabel(row.current)}</td><td>${shareCell(row.share)}</td><td>${rateLabel(row.within ?? null)}</td></tr>`;
+  return `<table class="income-table income-ownership-table">
+    <thead><tr><th scope="col">归属及渠道</th><th scope="col">收入（万）</th><th scope="col">占全渠道</th><th scope="col">类内占比</th></tr></thead>
+    ${groupedRows(rows, openGroups, "ownership", line, (row) => row.details)}
   </table>`;
 }
 
@@ -336,6 +376,7 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     { id: "income-channel-view", label: "渠道转化" },
     { id: "income-departments", label: "业务部变化" },
     { id: "income-platforms", label: "平台结构" },
+    { id: "income-ownership", label: "渠道归属" },
   ];
   container.innerHTML = `
     <section class="panel income-header" aria-labelledby="income-title">
@@ -401,11 +442,17 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
       <p class="income-scroll-hint">横向滑动查看收入占比和同期收入</p>
       <div id="income-platform-table" class="income-table-scroll" role="region" aria-label="平台分类收入同比表" tabindex="0"></div>
     </section>
+    <section id="income-ownership" class="panel income-panel" role="tabpanel" aria-labelledby="income-ownership-tab" hidden>
+      <div class="income-panel-heading"><div><h3>自主店铺与代理商渠道收入</h3><p id="income-ownership-period"></p>
+        <p>自主店铺含直营、平台自营、内部销售和原待确认项。代理商含分销商和代运营。展开分类查看类内占比。</p></div></div>
+      <div id="income-ownership-table" class="income-table-scroll" role="region" aria-label="渠道归属收入占比表" tabindex="0"></div>
+    </section>
     <details class="income-method"><summary>数据来源与计算口径</summary>
       <p>收入来源为 ${snapshot.sources.map(escapeHtml).join("、")} 中的「不含税金额」。销售沿用 5.1 有效销售口径。</p>
       <p>转收入率＝不含税收入 ÷ 含税有效销售额。跨月审核、退货冲销会影响单月金额关系。占比差＝收入内占比−销售占比。</p>
       <p>渠道按来源中的同名口径对齐。无法确认对应关系的渠道仍纳入各自总额，渠道转化和占比差留空。</p>
       <p>业务部沿用各年收入源表的业务部门。平台分类按图示归并渠道，销售拓展包含新平台、社群和历史电购等渠道。京东自营的纯零售与企业购合计收入列在「待拆分或归类」。</p>
+      <p>渠道归属使用 2025 年「渠道--核算口径」和 2026 年「财务核算渠道」。直营、平台自营、内部销售和原待确认收入均计入自主店铺。各渠道的类内占比以所属类别收入为分母。</p>
     </details>`;
 
   const startInput = container.querySelector("#income-start");
@@ -429,6 +476,8 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
   const coverage = container.querySelector("#income-platform-coverage");
   const departmentTable = container.querySelector("#income-department-table");
   const platformTable = container.querySelector("#income-platform-table");
+  const ownershipPeriod = container.querySelector("#income-ownership-period");
+  const ownershipMount = container.querySelector("#income-ownership-table");
   const viewButtons = Array.from(container.querySelectorAll("[data-income-view]"));
   let availableChannels = [];
   let optionKey = "";
@@ -477,6 +526,10 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     const empty = '<p class="income-empty">所选月份暂无收入数据。</p>';
     departmentTable.innerHTML = view.departmentRows.length ? changeTable(view.departmentRows, "业务部") : empty;
     platformTable.innerHTML = view.months.length ? changeTable(view.platformGroups, "平台分类", openGroups) : empty;
+    ownershipPeriod.textContent = `全渠道 · ${incomePeriod}`;
+    const ownership = summarizeOwnership(snapshot.ownershipRows ?? [], view.months, view.total.current);
+    const missingOwnership = '<p class="income-empty">渠道归属数据暂不可用，请刷新本地收入快照。</p>';
+    ownershipMount.innerHTML = ownership.length ? ownershipTable(ownership, openGroups) : (view.months.length ? missingOwnership : empty);
   }
 
   function render() {
@@ -556,12 +609,12 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     }
     const group = target.closest("[data-income-group]");
     if (group) {
-      const index = Number(group.dataset.incomeGroup);
-      const open = !openGroups.has(index);
-      if (open) openGroups.add(index);
-      else openGroups.delete(index);
+      const id = group.dataset.incomeGroup;
+      const open = !openGroups.has(id);
+      if (open) openGroups.add(id);
+      else openGroups.delete(id);
       group.setAttribute("aria-expanded", String(open));
-      container.querySelector(`#${group.getAttribute("aria-controls")}`).hidden = !open;
+      container.querySelector(`#${id}`).hidden = !open;
       return;
     }
     if (target === columnToggle) {
@@ -623,7 +676,11 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
       filterLabel.focus();
     }
   });
-  const linkedView = views.find((view) => `#${view.id}` === location.hash);
-  activateView(linkedView?.id ?? views[0].id);
+  const linkedView = () => views.find((view) => `#${view.id}` === location.hash);
+  window.addEventListener("hashchange", () => {
+    const view = linkedView();
+    if (view) activateView(view.id);
+  });
+  activateView(linkedView()?.id ?? views[0].id);
   render();
 }
