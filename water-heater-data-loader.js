@@ -2,7 +2,7 @@
   "use strict";
 
   const baseParts = [
-    "water-heater-data-18050cd310b7-00.txt"
+    "water-heater-data-cc6e589a0c36-00.txt"
 ];
   const oviParts = [
     "ovi-data-9b6dd4539966-00.txt",

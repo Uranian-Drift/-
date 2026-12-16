@@ -157,8 +157,7 @@ export function createIncomeModel(snapshot, sales, salesDateMin, salesDateMax) {
   const months = monthsBetween(firstMonth, lastMonth);
   const salesComplete = (month) => `${month}-01` >= salesDateMin && monthEnd(month) <= salesDateMax;
   const comparable = (month) => salesComplete(month) && incomeByMonth.has(month);
-  const defaultEnd = months.filter((month) => month <= snapshot.reviewedThrough && comparable(month)).at(-1)
-    ?? months.find(comparable) ?? months.at(-1);
+  const defaultEnd = months.filter(comparable).at(-1) ?? months.at(-1);
   const defaultStart = months.find((month) => month.slice(0, 4) === defaultEnd.slice(0, 4));
   const annualChannels = new Map();
   for (const month of months.filter(comparable)) {
@@ -371,7 +370,8 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
   let extraColumns = false;
   const openGroups = new Set();
   const monthOptions = model.months.map((month) => `<option value="${month}">${month}</option>`).join("");
-  const incomeFreshness = model.lastClosedMonth ? `收入已关账至 ${model.lastClosedMonth}` : `收入有数至 ${model.latestIncome}`;
+  const incomeFreshness = `收入数据截至 ${model.latestIncome}`
+    + (model.lastClosedMonth ? ` · 已关账至 ${model.lastClosedMonth}` : "");
   const views = [
     { id: "income-channel-view", label: "渠道转化" },
     { id: "income-departments", label: "业务部变化" },
