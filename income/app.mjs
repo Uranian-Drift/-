@@ -1,3 +1,5 @@
+import { renderChannelMatrix, resolveStoreOwnership } from "../channel-matrix.mjs?v=20261216-152417";
+
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const signedPercent = new Intl.NumberFormat("zh-CN", { style: "percent", signDisplay: "exceptZero", minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -362,6 +364,29 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
   const snapshot = await response.json();
   if (!snapshot.rows?.length) throw new Error("收入数据为空");
   const model = createIncomeModel(snapshot, sales, salesDateMin, salesDateMax);
+  const matrixRows = (snapshot.matrixRows ?? []).map(([date, business, channel, customer, shape, series, ownership, amount]) => ({
+    date, business, channel, store: customer || "未标注", product: { shape, series }, ownership, amount,
+  }));
+  const ownershipOf = (row) => resolveStoreOwnership(row.store, row.ownership);
+  const matrixMonths = [...new Set(matrixRows.map((row) => row.date))].sort();
+  const matrixMonthSet = new Set(matrixMonths);
+  const matrixFilters = [
+    { key: "business", label: "业务部", value: (row) => row.business },
+    { key: "channel", label: "渠道", value: (row) => row.channel },
+    { key: "store", label: "客户名称", value: (row) => row.store },
+    { key: "shape", label: "形态分类", value: (row) => row.product.shape },
+    { key: "series", label: "系列", value: (row) => row.product.series },
+  ];
+  const matrixViewId = "income-shape-matrix";
+  const collapsedMatrixGroups = new Set();
+  const matrixFilterInputs = new Map();
+  const matrixFilterMarkup = matrixFilters.map(({ key, label, value }) => {
+    const options = [...new Set(matrixRows.map(value))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+    return `<label>${label}<select data-income-matrix-filter="${key}">
+      <option value="">全部</option>
+      ${options.map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("")}
+    </select></label>`;
+  }).join("");
   let start = model.defaultStart;
   let end = model.defaultEnd;
   let channel = "";
@@ -377,6 +402,7 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     { id: "income-departments", label: "业务部变化" },
     { id: "income-platforms", label: "平台结构" },
     { id: "income-ownership", label: "渠道归属" },
+    { id: matrixViewId, label: "收入形态矩阵" },
   ];
   container.innerHTML = `
     <section class="panel income-header" aria-labelledby="income-title">
@@ -447,6 +473,13 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
         <p>自主店铺含直营、平台自营、内部销售和原待确认项。代理商含分销商和代运营。展开分类查看类内占比。</p></div></div>
       <div id="income-ownership-table" class="income-table-scroll" role="region" aria-label="渠道归属收入占比表" tabindex="0"></div>
     </section>
+    <section id="${matrixViewId}" role="tabpanel" aria-labelledby="${matrixViewId}-tab" hidden>
+      <div class="panel income-matrix-tools" aria-label="矩阵筛选" ${matrixRows.length ? "" : "hidden"}>
+        ${matrixFilterMarkup}
+        <button type="button" class="reset-action" data-income-matrix-reset>重置筛选</button>
+      </div>
+      <div id="income-shape-matrix-content"></div>
+    </section>
     <details class="income-method"><summary>数据来源与计算口径</summary>
       <p>收入来源为 ${snapshot.sources.map(escapeHtml).join("、")} 中的「不含税金额」。销售沿用 5.1 有效销售口径。</p>
       <p>转收入率＝不含税收入 ÷ 含税有效销售额。跨月审核、退货冲销会影响单月金额关系。占比差＝收入内占比−销售占比。</p>
@@ -478,18 +511,59 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
   const platformTable = container.querySelector("#income-platform-table");
   const ownershipPeriod = container.querySelector("#income-ownership-period");
   const ownershipMount = container.querySelector("#income-ownership-table");
+  const matrixMount = container.querySelector("#income-shape-matrix-content");
+  for (const select of container.querySelectorAll("[data-income-matrix-filter]")) {
+    matrixFilterInputs.set(select.dataset.incomeMatrixFilter, select);
+  }
   const viewButtons = Array.from(container.querySelectorAll("[data-income-view]"));
   let availableChannels = [];
   let optionKey = "";
   let changeKey = "";
+  let activeView = "";
 
-  function activateView(id) {
+  function activateView(id, updateLink = false) {
+    activeView = id;
     for (const button of viewButtons) {
       const selected = button.dataset.incomeView === id;
       button.setAttribute("aria-selected", String(selected));
       button.tabIndex = selected ? 0 : -1;
       container.querySelector(`#${button.dataset.incomeView}`).hidden = !selected;
     }
+    if (updateLink) {
+      const url = new URL(location.href);
+      url.hash = id;
+      history.replaceState(null, "", url);
+    }
+    if (id === matrixViewId) renderShapeMatrix();
+  }
+
+  function renderShapeMatrix() {
+    if (!matrixRows.length) {
+      matrixMount.innerHTML = '<p class="panel income-empty">收入形态快照还未生成，请运行一键更新本地看板。</p>';
+      return;
+    }
+    const currentMonths = matrixMonths.filter((month) => month >= start && month <= end);
+    if (!currentMonths.length) {
+      matrixMount.innerHTML = '<p class="panel income-empty">所选月份暂无收入数据。</p>';
+      return;
+    }
+    const priorMonths = currentMonths.map((month) => `${Number(month.slice(0, 4)) - 1}${month.slice(4)}`);
+    const hasPrior = priorMonths.every((month) => matrixMonthSet.has(month));
+    const currentSet = new Set(currentMonths);
+    const priorSet = new Set(hasPrior ? priorMonths : []);
+    const activeFilters = matrixFilters.filter(({ key }) => matrixFilterInputs.get(key).value);
+    const current = [];
+    const prior = [];
+    for (const row of matrixRows) {
+      if (!currentSet.has(row.date) && !priorSet.has(row.date)) continue;
+      if (activeFilters.some(({ key, value }) => value(row) !== matrixFilterInputs.get(key).value)) continue;
+      if (currentSet.has(row.date)) current.push(row);
+      if (priorSet.has(row.date)) prior.push(row);
+    }
+    matrixMount.innerHTML = renderChannelMatrix({
+      current, prior, ownershipOf, hasPrior, measure: "income", collapsed: collapsedMatrixGroups,
+      start: currentMonths[0], end: currentMonths.at(-1), priorStart: priorMonths[0], priorEnd: priorMonths.at(-1),
+    });
   }
 
   function renderPeriod() {
@@ -566,6 +640,7 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     channels.innerHTML = view.rows.length ? channelTable(view, trendOpen ? channel : "", scopeLabel, extraColumns) : emptyMessage;
     monthly.innerHTML = trendOpen ? monthlyTable(view.monthly) : "";
     renderPeriod();
+    if (activeView === matrixViewId) renderShapeMatrix();
   }
 
   function setTrend(open, name, restoreFocus = false) {
@@ -582,6 +657,10 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
   }
 
   container.addEventListener("change", (event) => {
+    if (event.target.matches("[data-income-matrix-filter]")) {
+      renderShapeMatrix();
+      return;
+    }
     if (event.target === startInput) {
       start = startInput.value;
       if (start > end) end = start;
@@ -604,7 +683,21 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     const target = event.target;
     const tab = target.closest("[data-income-view]");
     if (tab) {
-      activateView(tab.dataset.incomeView);
+      activateView(tab.dataset.incomeView, true);
+      return;
+    }
+    const matrixGroup = target.closest("[data-matrix-group]");
+    if (matrixGroup) {
+      const detail = matrixMount.querySelector(`#${matrixGroup.getAttribute("aria-controls")}`);
+      detail.hidden = !detail.hidden;
+      matrixGroup.setAttribute("aria-expanded", String(!detail.hidden));
+      if (detail.hidden) collapsedMatrixGroups.add(matrixGroup.dataset.matrixGroup);
+      else collapsedMatrixGroups.delete(matrixGroup.dataset.matrixGroup);
+      return;
+    }
+    if (target.closest("[data-income-matrix-reset]")) {
+      for (const select of matrixFilterInputs.values()) select.value = "";
+      renderShapeMatrix();
       return;
     }
     const group = target.closest("[data-income-group]");
@@ -664,7 +757,7 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     if (!(event.key in moves)) return;
     event.preventDefault();
     const next = viewButtons[(moves[event.key] + viewButtons.length) % viewButtons.length];
-    activateView(next.dataset.incomeView);
+    activateView(next.dataset.incomeView, true);
     next.focus();
   });
   document.addEventListener("click", (event) => {
@@ -681,6 +774,6 @@ export async function mountIncome(container, { sales, salesDateMin, salesDateMax
     const view = linkedView();
     if (view) activateView(view.id);
   });
-  activateView(linkedView()?.id ?? views[0].id);
   render();
+  activateView(linkedView()?.id ?? views[0].id);
 }

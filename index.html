@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#971d22" />
     <title>电商GTM AI经营分析系统 5.1</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%238b1720'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-size='31' font-family='Arial' font-weight='700' fill='white'%3E5.1%3C/text%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="styles.css?v=20261216-105447" />
+    <link rel="stylesheet" href="styles.css?v=20261221-133850" />
   </head>
   <body class="v42 v49 v50 v51">
     <div class="page-shell">
@@ -54,6 +54,7 @@
               </label>
               <div class="multi-filter" id="channelFilter"></div>
               <div class="multi-filter" id="businessFilter"></div>
+              <div class="multi-filter" id="customerFilter" hidden></div>
               <div class="multi-filter" id="shapeFilter"></div>
               <div class="multi-filter" id="seriesFilter"></div>
               <div class="multi-filter" id="coreFilter"></div>
@@ -67,6 +68,8 @@
               <button type="button" data-date-preset="last7">近7天</button>
               <button type="button" data-date-preset="last30">近30天</button>
               <button type="button" data-date-preset="previousMonth">上月</button>
+              <button type="button" data-date-preset="priorYear" data-matrix-date hidden>去年全年</button>
+              <button type="button" data-date-preset="priorPeriod" data-matrix-date hidden>去年同期</button>
             </div>
             <div class="filter-summary" id="filterSummary" aria-live="polite"></div>
           </div>
@@ -131,7 +134,7 @@
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-    <script src="water-heater-data-loader.js?v=20261216-105447"></script>
-    <script type="module" src="app.js?v=20261216-105447"></script>
+    <script src="water-heater-data-loader.js?v=20261221-133850"></script>
+    <script type="module" src="app.js?v=20261221-133850"></script>
   </body>
 </html>

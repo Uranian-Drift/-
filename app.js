@@ -1,6 +1,7 @@
 import { createDeepChatController } from "./ai/deep-chat-controller.js?v=20260731a";
 import { AI_MODES, RECOMMENDED_QUESTIONS } from "./config/ai-config.js?v=20260731a";
 import { N1_MAIN_STORES, n1MainStoreKey } from "./config/n1-main-stores.js?v=20260903v51t";
+import { renderChannelMatrix, storeOwnershipLookup } from "./channel-matrix.mjs?v=20261216-152417";
 
 if (window.WATER_HEATER_DATA_READY) {
   try {
@@ -84,6 +85,7 @@ if (window.WATER_HEATER_DATA_READY) {
     return record.store || "未标注店铺";
   };
   const dimValue = (record, key) => {
+    if (key === "customer") return record.store || "未标注店铺";
     if (key === "channel") return record.channel || "未标注";
     if (key === "business") return record.business || "未标注";
     if (key === "shape") return record.product.shape || "未分类";
@@ -115,6 +117,7 @@ if (window.WATER_HEATER_DATA_READY) {
   const FILTERS = {
     channel: { label: "渠道", options: uniqueSorted(sales.map((row) => dimValue(row, "channel"))) },
     business: { label: "业务部", options: uniqueSorted(sales.map((row) => dimValue(row, "business"))) },
+    customer: { label: "客户名称", options: uniqueSorted(sales.map((row) => dimValue(row, "customer"))) },
     shape: { label: "形态分类", options: uniqueSorted(sales.map((row) => dimValue(row, "shape"))) },
     series: { label: "系列", options: uniqueSorted(sales.map((row) => dimValue(row, "series"))) },
     core: { label: "核心品", options: ["核心品", "非核心品"] },
@@ -124,10 +127,13 @@ if (window.WATER_HEATER_DATA_READY) {
 
   const maxDate = DATA.meta.salesDateMax;
   const defaultStart = `${maxDate.slice(0, 7)}-01`;
-  const requestedTab = new URLSearchParams(window.location.search).get("tab");
+  const requestedView = new URLSearchParams(window.location.search);
+  const requestedTab = requestedView.get("tab");
   const initialTab = TAB_DEFS.some(([key]) => key === requestedTab) ? requestedTab : "overview";
   const state = {
     tab: initialTab,
+    channelView: requestedView.get("view") === "matrix" ? "matrix" : "efficiency",
+    collapsedMatrixGroups: new Set(),
     start: defaultStart,
     end: maxDate,
     salesStart: defaultStart,
@@ -154,6 +160,8 @@ if (window.WATER_HEATER_DATA_READY) {
     },
     selections: Object.fromEntries(Object.entries(FILTERS).map(([key, spec]) => [key, new Set(spec.options)])),
   };
+  let matrixOwnershipState = "idle";
+  let matrixOwnershipOf = null;
   const aiState = {
     open: false,
     chat: null,
@@ -2809,6 +2817,59 @@ if (window.WATER_HEATER_DATA_READY) {
       </section>`;
   }
 
+  const isChannelMatrix = () => state.tab === "channel" && state.channelView === "matrix";
+
+  function matrixSalesForRange(start, end) {
+    return salesForRange(start, end, false, ["core", "position"]).filter((row) =>
+      state.selections.customer.has(dimValue(row, "customer"))
+    );
+  }
+
+  async function loadMatrixOwnership() {
+    matrixOwnershipState = "loading";
+    try {
+      const url = new URL("./income/data.json", import.meta.url);
+      url.search = new URL(import.meta.url).search;
+      const response = await fetch(url, { cache: "no-cache" });
+      if (!response.ok) throw new Error(`店铺归属读取失败 (${response.status})`);
+      const snapshot = await response.json();
+      if (snapshot.storeOwnership?.length) {
+        matrixOwnershipOf = storeOwnershipLookup(snapshot.storeOwnership);
+        matrixOwnershipState = "ready";
+      } else {
+        matrixOwnershipState = "missing";
+      }
+    } catch (error) {
+      console.error(error);
+      matrixOwnershipState = "failed";
+    }
+    if (isChannelMatrix()) renderDashboard();
+  }
+
+  function renderChannelSection() {
+    const menu = `<nav class="channel-subnav" aria-label="渠道效率二级页面">
+      ${[["efficiency", "经营效率"], ["matrix", "渠道形态矩阵"]].map(([key, label]) => `<button type="button" class="tab-button ${state.channelView === key ? "active" : ""}" data-channel-view="${key}" aria-pressed="${state.channelView === key}">${label}</button>`).join("")}
+    </nav>`;
+    if (!isChannelMatrix()) return menu + renderChannel();
+    if (!state.start || !state.end) return menu + '<p class="availability-note">请选择完整的起止日期。</p>';
+    if (matrixOwnershipState === "idle") loadMatrixOwnership();
+    const priorStart = shiftYear(state.start, -1);
+    const priorEnd = shiftYear(state.end, -1);
+    const hasPrior = priorStart >= DATA.meta.salesDateMin && priorEnd <= DATA.meta.salesDateMax;
+    return menu + renderChannelMatrix({
+      current: matrixSalesForRange(state.start, state.end),
+      prior: hasPrior ? matrixSalesForRange(priorStart, priorEnd) : [],
+      ownershipOf: matrixOwnershipOf,
+      ownershipState: matrixOwnershipState,
+      start: state.start,
+      end: state.end,
+      hasPrior,
+      priorStart,
+      priorEnd,
+      collapsed: state.collapsedMatrixGroups,
+    });
+  }
+
   function renderDashboard() {
     const selfBiActive = state.tab === "selfBi";
     const incentiveActive = state.tab === "incentive";
@@ -2867,7 +2928,7 @@ if (window.WATER_HEATER_DATA_READY) {
       }
       content.innerHTML = renderIndustry();
     }
-    if (state.tab === "channel") content.innerHTML = renderChannel();
+    if (state.tab === "channel") content.innerHTML = renderChannelSection();
     attachDynamicEvents();
     renderFilterSummary();
     if (aiState.open) renderAiPanel();
@@ -3060,14 +3121,16 @@ if (window.WATER_HEATER_DATA_READY) {
     const overviewMode = state.tab === "overview";
     const industryMode = state.tab === "industry";
     const modelMode = state.tab === "core";
+    const matrixMode = isChannelMatrix();
     ["channelFilter", "businessFilter"].forEach((id) => {
       document.getElementById(id).hidden = overviewMode;
     });
     ["shapeFilter", "seriesFilter"].forEach((id) => {
       document.getElementById(id).hidden = overviewMode;
     });
-    document.getElementById("positionFilter").hidden = overviewMode || industryMode;
-    document.getElementById("coreFilter").hidden = overviewMode || modelMode;
+    document.getElementById("customerFilter").hidden = !matrixMode;
+    document.getElementById("positionFilter").hidden = overviewMode || industryMode || matrixMode;
+    document.getElementById("coreFilter").hidden = overviewMode || modelMode || matrixMode;
     document.getElementById("resetFilters").hidden = overviewMode;
     document.getElementById("globalFilterPanel").classList.toggle("overview-filter-mode", overviewMode);
     document.body.classList.toggle("overview-active", overviewMode);
@@ -3078,6 +3141,7 @@ if (window.WATER_HEATER_DATA_READY) {
     const startField = startInput.closest(".field");
     const endField = endInput.closest(".field");
     const quickDateRow = document.querySelector(".quick-date-row");
+    quickDateRow.querySelectorAll("[data-matrix-date]").forEach((item) => { item.hidden = !matrixMode; });
     startField.hidden = overviewMode;
     quickDateRow.hidden = overviewMode;
     endField.querySelector("span").textContent = overviewMode ? "分析截止日" : "结束日期";
@@ -3089,6 +3153,14 @@ if (window.WATER_HEATER_DATA_READY) {
     endInput.value = state.end;
   }
 
+  function syncViewUrl() {
+    const viewUrl = new URL(location.href);
+    viewUrl.searchParams.set("tab", state.tab);
+    if (isChannelMatrix()) viewUrl.searchParams.set("view", "matrix");
+    else viewUrl.searchParams.delete("view");
+    history.replaceState(null, "", viewUrl);
+  }
+
   function renderTabs() {
     const tabs = document.getElementById("tabs");
     tabs.innerHTML = TAB_DEFS.map(([key, label]) => `<button type="button" class="tab-button ${state.tab === key ? "active" : ""}" data-tab="${key}" aria-pressed="${state.tab === key}">${label}</button>`).join("");
@@ -3098,9 +3170,7 @@ if (window.WATER_HEATER_DATA_READY) {
     tabs.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
       const nextTab = button.dataset.tab;
       state.tab = nextTab;
-      const viewUrl = new URL(location.href);
-      viewUrl.searchParams.set("tab", nextTab);
-      history.replaceState(null, "", viewUrl);
+      syncViewUrl();
       renderTabs();
       renderDashboard();
     }));
@@ -3169,6 +3239,11 @@ if (window.WATER_HEATER_DATA_READY) {
   }
 
   function renderFilterSummary() {
+    if (isChannelMatrix()) {
+      const total = matrixSalesForRange(state.start, state.end).length;
+      document.getElementById("filterSummary").textContent = `当前筛选命中 ${formatInteger(total)} 行有效销售记录。`;
+      return;
+    }
     if (state.tab === "overview") {
       const total = overviewRowsForRange(state.start, state.end).length;
       const anchorMonth = state.end.slice(0, 7);
@@ -3208,6 +3283,7 @@ if (window.WATER_HEATER_DATA_READY) {
     document.getElementById("endDate").value = state.end;
     renderMultiFilter("channelFilter", "channel");
     renderMultiFilter("businessFilter", "business");
+    renderMultiFilter("customerFilter", "customer");
     renderMultiFilter("shapeFilter", "shape");
     renderMultiFilter("seriesFilter", "series");
     renderMultiFilter("coreFilter", "core");
@@ -3239,6 +3315,12 @@ if (window.WATER_HEATER_DATA_READY) {
     } else if (preset === "previousMonth") {
       state.start = toIso(new Date(Date.UTC(year, month - 2, 1)));
       state.end = toIso(new Date(Date.UTC(year, month - 1, 0)));
+    } else if (preset === "priorYear" && isChannelMatrix()) {
+      state.start = `${year - 1}-01-01`;
+      state.end = `${year - 1}-12-31`;
+    } else if (preset === "priorPeriod" && isChannelMatrix()) {
+      state.start = shiftYear(defaultStart, -1);
+      state.end = shiftYear(maxDate, -1);
     }
     if (state.start < contextMinDate) state.start = contextMinDate;
     if (state.end > contextMaxDate) state.end = contextMaxDate;
@@ -3249,6 +3331,25 @@ if (window.WATER_HEATER_DATA_READY) {
   }
 
   function attachDynamicEvents() {
+    content.querySelectorAll("[data-channel-view]").forEach((button) => button.addEventListener("click", () => {
+      if (state.channelView === button.dataset.channelView) return;
+      state.channelView = button.dataset.channelView;
+      syncViewUrl();
+      renderDashboard();
+      content.querySelector('[data-channel-view][aria-pressed="true"]')?.focus();
+    }));
+    content.querySelectorAll("[data-matrix-group]").forEach((button) => button.addEventListener("click", () => {
+      const detail = document.getElementById(button.getAttribute("aria-controls"));
+      if (!detail) return;
+      detail.hidden = !detail.hidden;
+      button.setAttribute("aria-expanded", String(!detail.hidden));
+      if (detail.hidden) state.collapsedMatrixGroups.add(button.dataset.matrixGroup);
+      else state.collapsedMatrixGroups.delete(button.dataset.matrixGroup);
+    }));
+    content.querySelector("[data-matrix-retry]")?.addEventListener("click", () => {
+      matrixOwnershipState = "idle";
+      renderDashboard();
+    });
     document.querySelectorAll("[data-download-panel]").forEach((button) => button.addEventListener("click", () => downloadPanel(button.dataset.downloadPanel)));
     document.querySelectorAll("[data-price-focus-series]").forEach((button) => button.addEventListener("click", () => {
       const benchmark = button.dataset.priceFocusSeries;
@@ -3284,6 +3385,7 @@ if (window.WATER_HEATER_DATA_READY) {
         state.compareModels = [];
       } else if (type === "channel") {
         state.tab = "channel";
+        state.channelView = "efficiency";
         state.selections.channel = new Set([key]);
         renderMultiFilter("channelFilter", "channel");
       } else if (type === "store") {
@@ -3599,6 +3701,7 @@ if (window.WATER_HEATER_DATA_READY) {
   renderTabs();
   renderMultiFilter("channelFilter", "channel");
   renderMultiFilter("businessFilter", "business");
+  renderMultiFilter("customerFilter", "customer");
   renderMultiFilter("shapeFilter", "shape");
   renderMultiFilter("seriesFilter", "series");
   renderMultiFilter("coreFilter", "core");
